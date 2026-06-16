@@ -61,7 +61,6 @@
                 "__LINUX_ERRNO_EXTENSIONS__",
                 "__PROGRAM_START",
                 "__ZEPHYR__=1",
-                "__PLATFORMIO_BUILD_DEBUG__",
                 ""
             ],
             "cStandard": "c99",

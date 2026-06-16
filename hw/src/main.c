@@ -38,6 +38,7 @@ const struct device *uart0;
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
 unsigned char raw_data;
+bool captured = false;
 
 void adc_thread(void *arg1, void *arg2, void *arg3) {
     while (1) {
@@ -46,13 +47,14 @@ void adc_thread(void *arg1, void *arg2, void *arg3) {
             printk("Falha na leitura do ADC: %d\n", err);
         } else {
             raw_data = sample_buffer;
+            captured = true;
             //adc_raw_to_millivolts(ADC_VREF_MV, ADC_GAIN, ADC_RESOLUTION, &mv);
-            
+            k_sleep(K_USEC(80));
         }
     }
 }
 
-#define STACK_SIZE 4096
+#define STACK_SIZE 2048
 
 K_THREAD_DEFINE(adc_tid, STACK_SIZE, adc_thread,
                 NULL, NULL, NULL,
@@ -60,14 +62,19 @@ K_THREAD_DEFINE(adc_tid, STACK_SIZE, adc_thread,
 
 void comm_thread (void *arg1, void *arg2, void *arg3) {
 
+    uint64_t tempo_inicio = k_cycle_get_32();
+    uint64_t tempo_anterior = 0;
+
     while (1) {
-        uart_poll_out(uart0, raw_data);
-
-
-
-
-
-        k_sleep(K_MSEC(1));
+        // uart_poll_out(uart0, raw_data);
+        if (captured) {
+            tempo_inicio = k_cycle_get_32();
+            LOG_INF("Tempo: %d", k_cyc_to_us_near32(tempo_inicio - tempo_anterior));
+            tempo_anterior = tempo_inicio;
+            
+            captured = false;
+        }
+        k_sleep(K_USEC(80));
     }
 }
 
