@@ -26,6 +26,17 @@ struct adc_sequence sequence = {
     .resolution  = ADC_RESOLUTION,
 };
 
+////////////////////////////////////////////////////////////////////////////////////////////////
+// FIFO para o ADC
+////////////////////////////////////////////////////////////////////////////////////////////////
+
+struct adc_data_t {
+    void *fifo_reserved; 
+    uint16_t value;
+    uint32_t timestamp;
+};
+
+K_FIFO_DEFINE(adc_fifo);
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 // Definir UART
@@ -38,19 +49,34 @@ const struct device *uart0;
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
 unsigned char raw_data;
-bool captured = false;
 
 void adc_thread(void *arg1, void *arg2, void *arg3) {
+
+    uint64_t tempo_inicio = k_cycle_get_32();
+    uint64_t tempo_anterior = 0;
+
+    static struct adc_data_t pool[32];
+    uint8_t pool_idx = 0;
+
     while (1) {
         int err = adc_read(adc_dev, &sequence);
         if (err != 0) {
             printk("Falha na leitura do ADC: %d\n", err);
         } else {
-            raw_data = sample_buffer;
-            captured = true;
-            //adc_raw_to_millivolts(ADC_VREF_MV, ADC_GAIN, ADC_RESOLUTION, &mv);
-            k_sleep(K_USEC(80));
+            tempo_inicio = k_cycle_get_32();
+
+            struct adc_data_t *data = &pool[pool_idx];
+            data->value = (uint16_t) sample_buffer;
+            data->timestamp = tempo_inicio;
+
+            k_fifo_put(&adc_fifo, data);
+            
+            pool_idx = (pool_idx + 1) % 32;
+
+            tempo_anterior = tempo_inicio;
+            
         }
+        k_sleep(K_USEC(80));
     }
 }
 
@@ -64,17 +90,53 @@ void comm_thread (void *arg1, void *arg2, void *arg3) {
 
     uint64_t tempo_inicio = k_cycle_get_32();
     uint64_t tempo_anterior = 0;
+    uint64_t tempo_anterior_aq = 0;
+
+    float fir_buffer[6] = {0.0f};
+    uint8_t fir_idx = 0;
+    
+    const float cofs[6] = {-0.102534984577447,	0.135881019674349,	0.463527837691967,	0.463527837691967,	0.135881019674349,	-0.102534984577447};
 
     while (1) {
-        // uart_poll_out(uart0, raw_data);
-        if (captured) {
+
+        struct adc_data_t *rx_data = k_fifo_get(&adc_fifo, K_FOREVER);
+        
+        if (rx_data != NULL) {
             tempo_inicio = k_cycle_get_32();
-            LOG_INF("Tempo: %d", k_cyc_to_us_near32(tempo_inicio - tempo_anterior));
-            tempo_anterior = tempo_inicio;
+
+            fir_buffer[fir_idx] = (float)rx_data->value;
+
+            float sinal_filtrado = 0.0f;
+            uint8_t j = fir_idx;
             
-            captured = false;
+            for (uint8_t i = 0; i < 6; i++) {
+                sinal_filtrado += fir_buffer[j] * cofs[i];
+                
+                if (j == 0) {
+                    j = 6 - 1;
+                } else {
+                    j--;
+                }
+            }
+
+            fir_idx = (fir_idx + 1) % 6;
+
+            uint16_t dado_16bits = (uint16_t) sinal_filtrado;
+
+            uint8_t byte_alto = (dado_16bits >> 8) & 0xFF;
+            uint8_t byte_baixo = dado_16bits & 0xFF;
+
+            // 3. Transmite os 2 bytes de dados + o marcador de fim de linha '\n'
+            uart_poll_out(uart0, byte_alto);
+            uart_poll_out(uart0, byte_baixo);
+            uart_poll_out(uart0, '\n'); // Caractere marcador de sincronismo
+
+            // LOG_INF("Tempo transmissao: %d Tempo de aquisicao: %d", k_cyc_to_us_near32(tempo_inicio - tempo_anterior), k_cyc_to_us_near32(rx_data->timestamp - tempo_anterior_aq));
+
+            tempo_anterior_aq = rx_data->timestamp;
+            tempo_anterior = tempo_inicio;
+
         }
-        k_sleep(K_USEC(80));
     }
 }
 
